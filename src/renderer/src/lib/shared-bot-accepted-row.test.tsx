@@ -13,23 +13,31 @@ import type { FolderWorkspace } from '../../../shared/folder-workspaces/folder-w
 import { installSharedBotHostCatalog } from '@/runtime/hosts/shared-bot-hosts/shared-bot-host-catalog'
 import { getHostKeyedBotSidebarEntries } from '@/components/bots/bot-sidebar-entry-keys'
 import { SharedBotPendingPage } from '@/components/bots/SharedBotPendingPage'
+import RightSidebar from '@/components/right-sidebar/RightSidebar'
+import { ConfirmationDialogProvider } from '@/components/dismiss/confirmation/confirmation-dialog'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { activateAndRevealFolderWorkspace } from './workspace/activation/worktree-activation'
+import { makePendingWorktreeCreation } from './workspace/creation/pending-worktree-creation.test-fixture'
 import { openBotHomeTab } from './bot-catalog'
 import { useAppStore } from '@/store'
-import { openBotHomePanelFromSidebar } from '@/components/bots/BotRow'
+import { openBotFromSidebar, openBotHomePanelFromSidebar } from '@/components/bots/BotRow'
 import { useRightSidebarTabRouting } from '@/components/right-sidebar/activity-bar/use-right-sidebar-tab-routing'
 import {
-  markBotsListFailed,
   publishBots,
   readBotHostIds,
   readBots,
   readHostBots,
   setBotHostListing
 } from './bot-catalog-snapshot'
+import { refreshBotHost } from './bot-host-refresh'
 import { readBotHostDown } from './bot-host-views'
 import { withKeptBotHomes } from './bot-host-kept-homes'
 import { installBotHostListing } from './bot-host-listing'
-import { endSharedBotPendingOpen, rememberSharedBotOpen } from './shared-bot-pending-open'
+import {
+  endSharedBotPendingOpen,
+  readSharedBotPendingOpen,
+  rememberSharedBotOpen
+} from './shared-bot-pending-open'
 
 const HOST = toRuntimeExecutionHostId('shared-env')
 const ACCEPTED_AT = 10_000
@@ -276,6 +284,62 @@ describe('a click on it while it connects', () => {
     expect(rememberSharedBotOpen(own[0], vi.fn())).toBe(false)
   })
 
+  it('gives visible creation the page and sidebar and forgets the shared agent before its host lists it', async () => {
+    const workspaceId = 'repo-1::/repos/repo-1/main'
+    useAppStore.setState({
+      activeView: 'terminal',
+      activeWorktreeId: workspaceId,
+      rightSidebarOpen: false
+    })
+    await mainPublishes({ hosts: [accepted], sharing: true, requests: [] })
+    const { container } = render(
+      <ConfirmationDialogProvider>
+        <TooltipProvider>
+          <SharedBotPendingPage />
+          <RightSidebar />
+        </TooltipProvider>
+      </ConfirmationDialogProvider>
+    )
+    const page = (): Element | null => container.querySelector('[data-shared-bot-pending-page]')
+    act(() => {
+      expect(openBotFromSidebar(readHostBots(HOST)[0], () => {})).toBe(true)
+    })
+    act(() => {
+      useAppStore
+        .getState()
+        .beginPendingWorktreeCreation(makePendingWorktreeCreation({ loaderVisible: false }))
+    })
+    expect(page()).not.toBeNull()
+
+    act(() => {
+      useAppStore.getState().updatePendingWorktreeCreation('c1', { loaderVisible: true })
+      useAppStore.getState().setRightSidebarOpen(true)
+    })
+    expect(readSharedBotPendingOpen()).toBeNull()
+    expect(page()).toBeNull()
+    expect(container.textContent).toContain('Available when the workspace is ready')
+    act(() => {
+      expect(openBotFromSidebar(readHostBots(HOST)[0], () => {})).toBe(false)
+    })
+    expect(readSharedBotPendingOpen()).toBeNull()
+
+    act(() => {
+      useAppStore.getState().setRightSidebarOpen(false)
+      useAppStore.getState().removePendingWorktreeCreation('c1')
+    })
+    await mainPublishes({
+      hosts: [{ ...accepted, link: 'live', accepting: false }],
+      sharing: true,
+      requests: []
+    })
+    await act(async () => publishBots([hostIvy], ANSWER, HOST))
+    expect(page()).toBeNull()
+    expect(useAppStore.getState()).toMatchObject({
+      activeWorktreeId: workspaceId,
+      activePendingCreationId: null
+    })
+  })
+
   it('ends on any navigation, a reselect of the page under it included', async () => {
     await mainPublishes({ hosts: [accepted], sharing: true, requests: [] })
     const { container } = render(<SharedBotPendingPage />)
@@ -306,13 +370,19 @@ describe('a click on it while it connects', () => {
     await mainPublishes({ hosts: [accepted], sharing: true, requests: [] })
     act(() => void rememberSharedBotOpen(readHostBots(HOST)[0], vi.fn()))
     expect(page()).not.toBeNull()
+    const listing = Promise.withResolvers<never>()
+    Reflect.set(window.api, 'runtimeEnvironments', { call: () => listing.promise })
     await mainPublishes({
       hosts: [{ ...accepted, link: 'live', accepting: false }],
       sharing: true,
       requests: []
     })
     expect(page()).not.toBeNull()
-    act(() => markBotsListFailed(HOST))
+    await act(async () => {
+      const read = refreshBotHost(HOST)
+      listing.reject(new Error('Synthetic host list failure'))
+      await read
+    })
     expect(page()).toBeNull()
   })
 })
@@ -375,7 +445,7 @@ describe('the hand-off once the host lists it', () => {
     return release
   }
 
-  async function clickThenList(leave: boolean): Promise<string | null> {
+  async function clickThenList(leave?: 'navigate' | 'creation'): Promise<string | null> {
     useAppStore.setState({ folderWorkspaces: [...ownHomes, hostHome] })
     act(() => {
       activateAndRevealFolderWorkspace('fw-mine-a', { executionHostId: LOCAL_EXECUTION_HOST_ID })
@@ -389,9 +459,15 @@ describe('the hand-off once the host lists it', () => {
       requests: []
     })
     await act(async () => publishBots([hostIvy], ANSWER, HOST))
-    if (leave) {
+    if (leave === 'navigate') {
       act(() => {
         activateAndRevealFolderWorkspace('fw-mine-b', { executionHostId: LOCAL_EXECUTION_HOST_ID })
+      })
+    } else if (leave === 'creation') {
+      act(() => {
+        const state = useAppStore.getState()
+        state.beginPendingWorktreeCreation(makePendingWorktreeCreation())
+        state.removePendingWorktreeCreation('c1')
       })
     }
     await act(async () => {
@@ -404,11 +480,15 @@ describe('the hand-off once the host lists it', () => {
   afterEach(() => useAppStore.setState({ folderWorkspaces: [] }))
 
   it('opens the agent when the user waited', async () => {
-    expect(await clickThenList(false)).toBe('folder:fw-host-ivy')
+    expect(await clickThenList()).toBe('folder:fw-host-ivy')
   })
 
   it('never pulls the user back once they went elsewhere', async () => {
-    expect(await clickThenList(true)).toBe('folder:fw-mine-b')
+    expect(await clickThenList('navigate')).toBe('folder:fw-mine-b')
+  })
+
+  it('never activates the listed agent if creation owned the surface while its hand-off was in flight', async () => {
+    expect(await clickThenList('creation')).toBe('folder:fw-mine-a')
   })
 })
 

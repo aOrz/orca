@@ -15,6 +15,8 @@ import {
   isPersonWorkspaceKey
 } from '../../../../shared/workspace/identity/person-workspace-key'
 import { useAppStore } from '@/store'
+import { worktreeCreationOwnershipGeneration } from '@/lib/workspace/creation/worktree-creation-ownership-generation'
+import { selectWorktreeCreationSurfaceShown } from '@/lib/workspace/creation/worktree-creation-surface-state'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useBotUpNextUnseen } from '@/lib/bot-up-next-unseen'
 import { cn } from '@/lib/class-names'
@@ -218,12 +220,18 @@ export function openBotFromSidebar(bot: Bot, onOpened: () => void): boolean {
   // A listed shared agent whose Home row this window lacks: read the host's list, then open, unless a
   // later click or the user going elsewhere replaced this one meanwhile.
   const start = useAppStore.getState()
-  if (sharedBotHostOf(bot.hostId) && !start.getKnownWorktreeById(home, bot.hostId)) {
+  if (
+    sharedBotHostOf(bot.hostId) &&
+    !selectWorktreeCreationSurfaceShown(start) &&
+    !start.getKnownWorktreeById(home, bot.hostId)
+  ) {
     const click = rowOpenClick
+    const creationGeneration = worktreeCreationOwnershipGeneration()
     const current = (): boolean => {
       const now = useAppStore.getState()
       return (
         click === rowOpenClick &&
+        worktreeCreationOwnershipGeneration() === creationGeneration &&
         now.activeView === start.activeView &&
         (now.activeWorktreeId === start.activeWorktreeId || now.activeWorktreeId === home)
       )

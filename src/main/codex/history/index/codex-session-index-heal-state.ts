@@ -140,13 +140,11 @@ export async function collectPendingHealThreads(
   )
 }
 
-export type HealLedgerRecord = {
-  threadId: string
+export type HealLedgerRecord = Pick<PendingHealThread, 'threadId' | 'auditRecordId'> & {
   outcome: HealLedgerOutcome
-  auditRecordId: string | null
 }
 
-// Per-thread sync appends froze main for seconds when antivirus rescanned the ledger (#60849).
+// One async append per batch keeps ledger writes, which antivirus may rescan in full, off main.
 export async function appendHealLedgerRecords(
   paths: CodexSessionIndexHealPaths,
   records: readonly HealLedgerRecord[]

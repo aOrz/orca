@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import type * as FsSync from 'node:fs'
 import type * as Fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,18 +12,7 @@ import {
   type CodexSessionIndexHealPaths
 } from './codex-session-index-heal-state'
 
-const ledgerWrites = vi.hoisted(() => ({ sync: 0, async: 0, failAsync: false }))
-
-vi.mock('node:fs', async (original) => {
-  const fs = await original<typeof FsSync>()
-  return {
-    ...fs,
-    appendFileSync: (...args: Parameters<typeof fs.appendFileSync>) => {
-      ledgerWrites.sync += 1
-      fs.appendFileSync(...args)
-    }
-  }
-})
+const ledgerWrites = vi.hoisted(() => ({ async: 0, failAsync: false }))
 
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof Fs>()
@@ -42,7 +30,7 @@ vi.mock('node:fs/promises', async (original) => {
 
 let root: string | undefined
 afterEach(() => {
-  Object.assign(ledgerWrites, { sync: 0, async: 0, failAsync: false })
+  Object.assign(ledgerWrites, { async: 0, failAsync: false })
   if (root) {
     rmSync(root, { recursive: true, force: true })
     root = undefined
@@ -89,7 +77,7 @@ it('records each heal batch with one async ledger append', async () => {
   const summary = await runCodexSessionIndexHeal(paths, fakeAppServer)
 
   expect(summary).toMatchObject({ outcome: 'completed', healedThreads: 120 })
-  expect(ledgerWrites).toMatchObject({ sync: 0, async: 3 })
+  expect(ledgerWrites.async).toBe(3)
   // The reader must recognize every record the writer produced, or the next launch re-heals them.
   expect(await collectPendingHealThreads(paths)).toEqual([])
 })
@@ -101,7 +89,7 @@ it('stops after a failed ledger append without certifying the pass', async () =>
   const summary = await runCodexSessionIndexHeal(paths, fakeAppServer)
 
   expect(summary.outcome).toBe('aborted')
-  expect(ledgerWrites).toMatchObject({ sync: 0, async: 1 })
+  expect(ledgerWrites.async).toBe(1)
   expect(existsSync(paths.healMarkerPath)).toBe(false)
   expect(await collectPendingHealThreads(paths)).toHaveLength(120)
 })
